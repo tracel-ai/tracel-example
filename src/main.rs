@@ -1,21 +1,35 @@
 #![recursion_limit = "256"]
 
-use burn::{backend::WgpuDevice, tensor::Device};
-use burn_central_example::training::{self, MnistTrainingConfig};
-use tracel::{Connection, Context, experiment::ExperimentRun};
+use std::process::ExitCode;
 
-fn main() -> anyhow::Result<()> {
-    Context::new(Connection::Cloud)?
-        .experiment()
-        .create("MNIST_Training", |session: &ExperimentRun, config| {
-            training::run(
-                session,
-                config,
-                vec![Device::autodiff(WgpuDevice::default().into())],
-            )
-        })
-        .run(MnistTrainingConfig::default())
-        .map_err(anyhow::Error::from_boxed)?;
+use burn::{backend::wgpu::WgpuDevice, tensor::Device};
+use tracel::{
+    Target,
+    runtime::{BoxError, Job, Jobs},
+};
+use tracel_example::training::{self, MnistTrainingConfig};
 
-    Ok(())
+/// Trains the model in an experiment, which records the job's input as its arguments.
+fn mnist(config: MnistTrainingConfig) -> Result<(), BoxError> {
+    let experiments = Target::from_env()?.experiments()?;
+    experiments.run("mnist", |experiment| {
+        training::run(
+            experiment,
+            config,
+            vec![Device::autodiff(WgpuDevice::default().into())],
+        )
+    })
+}
+
+fn main() -> ExitCode {
+    Jobs::new()
+        .version(env!("CARGO_PKG_VERSION"))
+        .job(
+            "mnist",
+            Job::new(mnist)
+                .with_description("Train an MNIST classifier")
+                .with_default(MnistTrainingConfig::small()),
+        )
+        .default_job("mnist")
+        .run()
 }

@@ -1,39 +1,38 @@
-# Tracel SDK Example (MNIST)
+# Tracel example: MNIST
 
-This repository shows how to adapt the standard Burn MNIST example into a Tracel SDK project. It is a single executable that trains the model and reports the experiment (metrics, checkpoints, and artifacts) to Tracel.
+The Burn MNIST example as a Tracel project. It trains a small model and records the training as an
+experiment: its metrics, checkpoints, progress and final model.
 
-## What This Example Covers
+## Run it
 
-- defining a custom model artifact with `BundleEncode` and `BundleDecode`
-- exposing training configuration through `MnistTrainingConfig`
-- creating and running an experiment with `Context::cloud()` and `ExperimentRun`
-- wiring metrics, checkpoints, and interruption handling through `ExperimentRun`
+```bash
+cargo run --release
+```
 
-## Project Layout
+Without an account, the run is recorded on your machine, under `./runs`.
 
-- [`src/main.rs`](src/main.rs): entry point that opens a cloud `Context`, creates the `MNIST_Training` experiment, and runs it
-- [`src/training.rs`](src/training.rs): training loop, evaluation, and artifact upload
-- [`src/model.rs`](src/model.rs): model definition and artifact bundle serialization
-- [`src/data.rs`](src/data.rs): MNIST batching and data augmentation
-
-## Run
-
-`Context::cloud()` needs Tracel credentials. Either set `TRACEL_API_KEY` in your environment, or authenticate once with:
+To record it on the [Console](https://console.tracel.ai/), install the
+[Tracel CLI](https://github.com/tracel-ai/tracel-cli), log in, link this folder to a project of
+yours, and run the `mnist` job:
 
 ```bash
 tracel login
+tracel link <your-namespace>/<your-project> --create
+tracel run mnist
 ```
 
-The project's namespace and name come from [`tracel.toml`](tracel.toml). By default the example uses the `FlexDevice` backend; optional backends can be enabled with Cargo features.
+The job takes its settings as JSON, merged onto the defaults:
 
 ```bash
-cargo run
-cargo run --features wgpu
-cargo run --features cuda
+cargo run --release -- mnist '{"num_epochs": 5}'
 ```
 
-The run is reported as the `MNIST_Training` experiment.
+It trains on the GPU, through `wgpu`.
 
-## More Details
+## Where to look
 
-- Tracel SDK docs: [docs.rs/tracel](https://docs.rs/tracel/latest/tracel/)
+- [`src/main.rs`](src/main.rs) registers the `mnist` job and runs it in an experiment.
+- [`src/training.rs`](src/training.rs) wires Burn's training to the experiment and saves the model.
+- [`src/model.rs`](src/model.rs) defines the model, and how it is written to and read from an
+  artifact.
+- [`src/data.rs`](src/data.rs) prepares the images.
