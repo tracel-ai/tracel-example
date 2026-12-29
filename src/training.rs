@@ -32,12 +32,16 @@ use burn::{
     },
 };
 use tracel::experiment::{
-    ArtifactKind, ExperimentId, ExperimentRun, integration::training::ExperimentTrainingExt,
+    ArtifactKind, ExperimentId, ExperimentRun, integration::burn::ExperimentTrainingExt,
 };
-
-const A_EPOCH_CHECKPOINT: usize = 1;
-
 static ARTIFACT_DIR: &str = "/tmp/burn-example-mnist";
+
+#[derive(Config, Debug)]
+pub struct ResumeConfig {
+    pub experiment: u32,
+    pub epoch: usize,
+}
+
 #[derive(Config, Debug)]
 pub struct MnistTrainingConfig {
     #[config(default = 20)]
@@ -54,18 +58,11 @@ pub struct MnistTrainingConfig {
 
     pub optimizer: AdamWConfig,
 
-    /// When set, resume training from a previous experiment's checkpoints.
-    resume_from: Option<u32>,
+    /// When set, resume training from a previous experiment's checkpoints
+    pub resume_from: Option<ResumeConfig>,
 }
 
-impl MnistTrainingConfig {
-    pub fn resume_from(mut self, experiment_id: u32) -> Self {
-        self.resume_from = Some(experiment_id);
-        self
-    }
-}
-
-/// Implement default training configuration. The burn-central-cli will be able to override those
+/// Implement default training configuration. The tracel-cli will be able to override those
 /// value and those not specified will use their default value.
 impl Default for MnistTrainingConfig {
     fn default() -> Self {
@@ -74,6 +71,19 @@ impl Default for MnistTrainingConfig {
                 .with_cautious_weight_decay(true)
                 .with_weight_decay(5e-5),
         )
+    }
+}
+
+impl MnistTrainingConfig {
+    pub fn small() -> Self {
+        Self::new(
+            AdamWConfig::new()
+                .with_cautious_weight_decay(true)
+                .with_weight_decay(5e-5),
+        )
+        .with_num_epochs(2)
+        .with_batch_size(64)
+        .with_num_workers(2)
     }
 }
 
@@ -88,8 +98,6 @@ pub fn run(
     config: MnistTrainingConfig,
     devices: Vec<Device>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    experiment.log_args(&config)?;
-
     let device = devices.first().expect("No devices available").clone();
     device.seed(config.seed);
 
@@ -97,6 +105,10 @@ pub fn run(
 
     // Training phase
     let result = train(model, &config, experiment);
+    if experiment.cancel_token().is_cancelled() {
+        // The interrupter stopped training early: the model is not worth evaluating or keeping.
+        return Ok(());
+    }
 
     // Evaluation phase
     let dataset_test_plain = Arc::new(MnistDataset::test());
@@ -113,7 +125,7 @@ pub fn run(
             renderer,
             dataset_test_plain.clone(),
             config.batch_size,
-        );
+        )?;
     }
 
     renderer.manual_close();
@@ -136,11 +148,11 @@ fn train(
     create_artifact_dir(ARTIFACT_DIR);
 
     let dataset_train_original = Arc::new(MnistDataset::train());
-    let dataset_train_plain = PartialDataset::new(dataset_train_original.clone(), 0, 55_000);
-    let dataset_valid_plain = PartialDataset::new(dataset_train_original.clone(), 55_000, 60_000);
+    let dataset_train_plain = PartialDataset::new(dataset_train_original.clone(), 0, 10_000);
+    let dataset_valid_plain = PartialDataset::new(dataset_train_original.clone(), 10_000, 12_000);
 
-    let ident_trains = generate_idents(Some(10000));
-    let ident_valid = generate_idents(None);
+    let ident_trains = generate_idents(Some(1000));
+    let ident_valid = generate_idents(Some(250));
     let dataset_train = DatasetIdent::compose(ident_trains, dataset_train_plain);
     let dataset_valid = DatasetIdent::compose(ident_valid, dataset_valid_plain);
 
@@ -173,16 +185,17 @@ fn train(
         .num_epochs(config.num_epochs)
         .summary();
 
-    let (model_ckpt, optim_ckpt, scheduler_ckpt) = match config.resume_from {
-        Some(experiment_num) => {
-            training = training.checkpoint(A_EPOCH_CHECKPOINT);
-            experiment.checkpointers_from(ExperimentId::from(experiment_num))
+    let (model_ckpt, optim_ckpt, scheduler_ckpt) = match &config.resume_from {
+        Some(resume) => {
+            training = training.checkpoint(resume.epoch);
+            experiment.checkpointers_from(ExperimentId::from(resume.experiment))
         }
         None => experiment.checkpointers(),
     };
     training = training
         .with_custom_checkpointers(model_ckpt, optim_ckpt, scheduler_ckpt)
         .with_metric_logger(experiment.metric_logger())
+        .with_progress_logger(experiment.training_progress_logger())
         .with_interrupter(experiment.interrupter());
 
     training.launch(Learner::new(
@@ -199,7 +212,7 @@ fn evaluate(
     renderer: Box<dyn MetricsRenderer>,
     dataset: impl Dataset<MnistItem> + 'static,
     batch_size: usize,
-) -> Box<dyn MetricsRenderer> {
+) -> Result<Box<dyn MetricsRenderer>, Box<dyn std::error::Error + Send + Sync>> {
     let batcher = MnistBatcher::default();
     let dataset_test = DatasetIdent::prepare(ident, dataset);
     let dataloader_test = DataLoaderBuilder::new(batcher)
@@ -212,7 +225,11 @@ fn evaluate(
         .metrics((AccuracyMetric::new(), LossMetric::new()))
         .build(model);
 
-    evaluator.eval(name, dataloader_test)
+    let result = evaluator.eval(name, dataloader_test);
+    match result.error {
+        Some(error) => Err(error.into()),
+        None => Ok(result.renderer),
+    }
 }
 
 enum DatasetIdent {
